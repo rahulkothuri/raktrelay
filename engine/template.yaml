@@ -104,6 +104,7 @@ Resources:
         TwiceADay:
           Type: ScheduleV2
           Properties:
+            Name: !Sub "raktrelay-${Stage}-remind"
             ScheduleExpression: cron(0 10,18 * * ? *)
             ScheduleExpressionTimezone: Asia/Kolkata
             FlexibleTimeWindow: { Mode: FLEXIBLE, MaximumWindowInMinutes: 15 }
@@ -146,6 +147,7 @@ Resources:
         Daily:
           Type: ScheduleV2
           Properties:
+            Name: !Sub "raktrelay-${Stage}-snapshot"
             ScheduleExpression: cron(30 11 * * ? *)
             ScheduleExpressionTimezone: Asia/Kolkata
             FlexibleTimeWindow: { Mode: FLEXIBLE, MaximumWindowInMinutes: 15 }
