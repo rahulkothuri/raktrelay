@@ -3,6 +3,8 @@
 RaktRelay helps a family in India find blood. It checks live stock at licensed blood centres, asks matching donors nearby, and shows the family who is coming on one shared page.
 Built for the AWS "Amplify Your Ideas" competition, Social good category.
 
+**Try it:** https://blood-finder.amplify.app
+
 ## What works
 
 - **Find blood:** live stock from the government portal eRaktKosh, ranked by distance, how fresh the listing is, and compatible groups.
