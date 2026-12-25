@@ -1,0 +1,13 @@
+node_modules/
+.next/
+.env*
+.secrets/
+*.tsbuildinfo
+next-env.d.ts
+.DS_Store
+/.amplify/
+
+/amplify.local.json
+engine/dist/
+.aws-sam/
+engine/voice-dist/

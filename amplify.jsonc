@@ -1,0 +1,20 @@
+{
+  "name": "blood-finder",
+  "env": {
+    "production": {},
+    "preview": {}
+  },
+  "deploy": {
+    "install": "npm ci",
+    "build": "npx @aws-amplifygen3/adapter-nextjs",
+    "output_directory": ".amplify"
+  },
+  "backend": {
+    "auth": {
+      "appName": "RaktRelay",
+      // Sign-in is by emailed code only, so there are no passwords to leak.
+      "emailAndPassword": { "enabled": false },
+      "plugins": { "emailOtp": { "enabled": true } }
+    }
+  }
+}

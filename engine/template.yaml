@@ -1,0 +1,247 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: RaktRelay alert engine. Donor waves, daily stock record, maps and place search.
+Parameters:
+  Stage: { Type: String, Default: preview, AllowedValues: [preview, production] }
+  BackendUrl: { Type: String }
+  BranchArn: { Type: String }
+  SiteUrl: { Type: String }
+  EngineSecret: { Type: String, NoEcho: true, MinLength: 32 }
+  VapidPublicKey: { Type: String, Default: "" }
+  VapidPrivateKey: { Type: String, Default: "", NoEcho: true }
+  AlertsOn: { Type: String, Default: "false", AllowedValues: ["true", "test", "false"], Description: "false sends nothing. test can only reach the AWS mailbox simulator, never a person. true emails donors." }
+  PushOn: { Type: String, Default: "false", AllowedValues: ["true", "false"], Description: Phone and browser alerts. They also need AlertsOn to be true. }
+  SenderDomain: { Type: String, Default: "", Description: "Domain used only by RaktRelay, for example raktrelay.example.com" }
+  SenderZoneId: { Type: String, Default: "", Description: Route 53 zone that holds the domain. Only new records are added. }
+  VoiceCode: { Type: String, Default: "", Description: "Key of the voice helper zip in the HistoryBucket. Empty leaves the voice helper out." }
+Conditions:
+  CanTalk: !Not [!Equals [!Ref VoiceCode, ""]]
+  CanEmail: !Not [!Equals [!Ref SenderDomain, ""]]
+Globals:
+  Function:
+    Runtime: nodejs22.x
+    Architectures: [arm64]
+    MemorySize: 512
+    Timeout: 30
+    CodeUri: dist/
+    Tags: { project: raktrelay }
+Resources:
+  Api:
+    Type: AWS::Serverless::Function
+    Properties:
+      Description: Signed calls from the website for maps, place search and starting a request
+      Handler: api.handler
+      Timeout: 10
+      FunctionUrlConfig: { AuthType: NONE }   # every call must carry a valid, recent signature
+      Environment: { Variables: { ENGINE_SECRET: !Ref EngineSecret, STATE_MACHINE_ARN: !Ref Waves, VOICE_ARN: !If [CanTalk, !GetAtt Voice.AgentRuntimeArn, ""] } }
+      Policies:
+        - Version: "2012-10-17"
+          Statement:
+            - { Effect: Allow, Action: "geo-places:Suggest", Resource: !Sub "arn:${AWS::Partition}:geo-places:${AWS::Region}::provider/default" }
+            - { Effect: Allow, Action: "geo-maps:GetStaticMap", Resource: !Sub "arn:${AWS::Partition}:geo-maps:${AWS::Region}::provider/default" }
+            - { Effect: Allow, Action: "states:StartExecution", Resource: !Ref Waves }
+            - !If
+              - CanTalk
+              - { Effect: Allow, Action: "bedrock-agentcore:InvokeAgentRuntimeWithWebSocketStream", Resource: [!GetAtt Voice.AgentRuntimeArn, !Sub "${Voice.AgentRuntimeArn}/*"] }
+              - !Ref "AWS::NoValue"
+  Step:
+    Type: AWS::Serverless::Function
+    Properties:
+      Description: Asks the next ring of donors
+      Handler: step.handler
+      Timeout: 60
+      Environment:
+        Variables:
+          AMPLIFY_BACKEND_URL: !Ref BackendUrl
+          SITE_URL: !Ref SiteUrl
+          ALERTS_ON: !Ref AlertsOn
+          PUSH_ON: !Ref PushOn
+          EMAIL_FROM: !If [CanEmail, !Sub "alerts@${SenderDomain}", ""]
+          EMAIL_SET: !If [CanEmail, !Ref Mail, ""]
+          VAPID_PUBLIC_KEY: !Ref VapidPublicKey
+          VAPID_PRIVATE_KEY: !Ref VapidPrivateKey
+      Policies:
+        - Version: "2012-10-17"
+          Statement:
+            - { Effect: Allow, Action: "amplifygen3:Connect", Resource: !Ref BranchArn }
+            - !If
+              - CanEmail
+              - Effect: Allow
+                Action: "ses:SendEmail"
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${Sender}"
+                  - !Sub "arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:configuration-set/${Mail}"
+                Condition: { StringEquals: { "ses:FromAddress": !Sub "alerts@${SenderDomain}" } }
+              - !Ref "AWS::NoValue"
+  Waves:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Type: STANDARD
+      Tags: { project: raktrelay }
+      Policies: [{ LambdaInvokePolicy: { FunctionName: !Ref Step } }]
+      Definition:
+        Comment: Ask donors in widening rings until the family has blood
+        StartAt: Ask
+        TimeoutSeconds: 432000
+        States:
+          Ask:
+            Type: Task
+            Resource: !GetAtt Step.Arn
+            Retry: [{ ErrorEquals: ["States.ALL"], IntervalSeconds: 5, MaxAttempts: 4, BackoffRate: 3 }]
+            Next: Finished
+          Finished:
+            Type: Choice
+            Choices: [{ Variable: "$.done", BooleanEquals: true, Next: Stop }]
+            Default: Pause
+          Pause: { Type: Wait, SecondsPath: "$.waitSeconds", Next: Ask }
+          Stop: { Type: Succeed }
+  Snapshot:
+    Type: AWS::Serverless::Function
+    Properties:
+      Description: Saves today's blood stock so shortages can be spotted later
+      Handler: snapshot.handler
+      Timeout: 600
+      Environment: { Variables: { AMPLIFY_BACKEND_URL: !Ref BackendUrl, BUCKET: !Ref History } }
+      Policies:
+        - Version: "2012-10-17"
+          Statement:
+            - { Effect: Allow, Action: "amplifygen3:Connect", Resource: !Ref BranchArn }
+            - { Effect: Allow, Action: "s3:PutObject", Resource: !Sub "${History.Arn}/red-cells/*" }
+      Events:
+        Daily:
+          Type: ScheduleV2
+          Properties:
+            ScheduleExpression: cron(30 11 * * ? *)
+            ScheduleExpressionTimezone: Asia/Kolkata
+            FlexibleTimeWindow: { Mode: FLEXIBLE, MaximumWindowInMinutes: 15 }
+            RetryPolicy: { MaximumRetryAttempts: 2 }
+  Feedback:
+    Type: AWS::Serverless::Function
+    Condition: CanEmail
+    Properties:
+      Description: Stops emailing an address that bounced or complained
+      Handler: feedback.handler
+      Environment: { Variables: { AMPLIFY_BACKEND_URL: !Ref BackendUrl } }
+      Policies:
+        - Version: "2012-10-17"
+          Statement: [{ Effect: Allow, Action: "amplifygen3:Connect", Resource: !Ref BranchArn }]
+      Events:
+        Mail:
+          Type: EventBridgeRule
+          Properties:
+            Pattern: { source: [aws.ses], detail: { eventType: [Bounce, Complaint], mail: { tags: { "ses:configuration-set": [!Ref Mail] } } } }
+            RetryPolicy: { MaximumRetryAttempts: 5 }
+  Mail:
+    Type: AWS::SES::ConfigurationSet
+    Condition: CanEmail
+    Properties:
+      Name: !Sub "raktrelay-${Stage}"
+      ReputationOptions: { ReputationMetricsEnabled: true }
+      SuppressionOptions: { SuppressedReasons: [BOUNCE, COMPLAINT] }
+      DeliveryOptions: { TlsPolicy: REQUIRE }
+  MailEvents:
+    Type: AWS::SES::ConfigurationSetEventDestination
+    Condition: CanEmail
+    Properties:
+      ConfigurationSetName: !Ref Mail
+      EventDestination:
+        Enabled: true
+        MatchingEventTypes: [bounce, complaint]
+        EventBridgeDestination: { EventBusArn: !Sub "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:event-bus/default" }
+  Sender:
+    Type: AWS::SES::EmailIdentity
+    Condition: CanEmail
+    Properties:
+      EmailIdentity: !Ref SenderDomain
+      DkimSigningAttributes: { NextSigningKeyLength: RSA_2048_BIT }
+      MailFromAttributes: { MailFromDomain: !Sub "bounce.${SenderDomain}", BehaviorOnMxFailure: USE_DEFAULT_VALUE }
+  Dkim1: { Type: "AWS::Route53::RecordSet", Condition: CanEmail, Properties: { HostedZoneId: !Ref SenderZoneId, Type: CNAME, TTL: "1800", Name: !GetAtt Sender.DkimDNSTokenName1, ResourceRecords: [!GetAtt Sender.DkimDNSTokenValue1] } }
+  Dkim2: { Type: "AWS::Route53::RecordSet", Condition: CanEmail, Properties: { HostedZoneId: !Ref SenderZoneId, Type: CNAME, TTL: "1800", Name: !GetAtt Sender.DkimDNSTokenName2, ResourceRecords: [!GetAtt Sender.DkimDNSTokenValue2] } }
+  Dkim3: { Type: "AWS::Route53::RecordSet", Condition: CanEmail, Properties: { HostedZoneId: !Ref SenderZoneId, Type: CNAME, TTL: "1800", Name: !GetAtt Sender.DkimDNSTokenName3, ResourceRecords: [!GetAtt Sender.DkimDNSTokenValue3] } }
+  MailFromMx: { Type: "AWS::Route53::RecordSet", Condition: CanEmail, Properties: { HostedZoneId: !Ref SenderZoneId, Type: MX, TTL: "1800", Name: !Sub "bounce.${SenderDomain}", ResourceRecords: [!Sub "10 feedback-smtp.${AWS::Region}.amazonses.com"] } }
+  MailFromSpf: { Type: "AWS::Route53::RecordSet", Condition: CanEmail, Properties: { HostedZoneId: !Ref SenderZoneId, Type: TXT, TTL: "1800", Name: !Sub "bounce.${SenderDomain}", ResourceRecords: ['"v=spf1 include:amazonses.com ~all"'] } }
+  # Voice helper. Each call gets its own small machine in Mumbai, which talks to the voice model in Tokyo.
+  VoiceRole:
+    Type: AWS::IAM::Role
+    Condition: CanTalk
+    Properties:
+      Tags: [{ Key: project, Value: raktrelay }]
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: bedrock-agentcore.amazonaws.com }
+            Action: "sts:AssumeRole"
+            Condition:
+              StringEquals: { "aws:SourceAccount": !Ref "AWS::AccountId" }
+              ArnLike: { "aws:SourceArn": !Sub "arn:${AWS::Partition}:bedrock-agentcore:${AWS::Region}:${AWS::AccountId}:*" }
+      Policies:
+        - PolicyName: voice
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - { Effect: Allow, Action: ["bedrock:InvokeModelWithBidirectionalStream", "bedrock:InvokeModel"], Resource: !Sub "arn:${AWS::Partition}:bedrock:ap-northeast-1::foundation-model/amazon.nova-2-5-sonic" }
+              - { Effect: Allow, Action: "geo-places:Suggest", Resource: !Sub "arn:${AWS::Partition}:geo-places:${AWS::Region}::provider/default" }
+              - { Effect: Allow, Action: "amplifygen3:Connect", Resource: !Ref BranchArn }
+              - { Effect: Allow, Action: ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents", "logs:DescribeLogStreams"], Resource: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/bedrock-agentcore/runtimes/raktrelay_${Stage}-*" }
+              - { Effect: Allow, Action: "logs:DescribeLogGroups", Resource: "*" }
+  Voice:
+    Type: AWS::BedrockAgentCore::Runtime
+    Condition: CanTalk
+    Properties:
+      AgentRuntimeName: !Sub "raktrelay_${Stage}"
+      Description: Answers people who talk to RaktRelay
+      RoleArn: !GetAtt VoiceRole.Arn
+      AgentRuntimeArtifact: { CodeConfiguration: { Runtime: NODE_22, EntryPoint: [app.js], Code: { S3: { Bucket: !Ref History, Prefix: !Ref VoiceCode } } } }
+      NetworkConfiguration: { NetworkMode: PUBLIC }
+      ProtocolConfiguration: HTTP
+      RequestHeaderConfiguration: { RequestHeaderAllowlist: [X-Amzn-Bedrock-AgentCore-Runtime-Custom-Issued] }
+      LifecycleConfiguration: { IdleRuntimeSessionTimeout: 60, MaxLifetime: 420 }
+      EnvironmentVariables: { AMPLIFY_BACKEND_URL: !Ref BackendUrl, AWS_REGION: !Ref "AWS::Region" }
+      Tags: { project: raktrelay }
+  # AgentCore makes the log group itself, before this stack could. The README has the command that sets its 30-day clean-up.
+  History:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      PublicAccessBlockConfiguration: { BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true }
+      OwnershipControls: { Rules: [{ ObjectOwnership: BucketOwnerEnforced }] }
+      BucketEncryption: { ServerSideEncryptionConfiguration: [{ ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 } }] }
+      Tags: [{ Key: project, Value: raktrelay }]
+  ApiLogs: { Type: "AWS::Logs::LogGroup", Properties: { LogGroupName: !Sub "/aws/lambda/${Api}", RetentionInDays: 30 } }
+  StepLogs: { Type: "AWS::Logs::LogGroup", Properties: { LogGroupName: !Sub "/aws/lambda/${Step}", RetentionInDays: 30 } }
+  FeedbackLogs: { Type: "AWS::Logs::LogGroup", Condition: CanEmail, Properties: { LogGroupName: !Sub "/aws/lambda/${Feedback}", RetentionInDays: 30 } }
+  SnapshotLogs: { Type: "AWS::Logs::LogGroup", Properties: { LogGroupName: !Sub "/aws/lambda/${Snapshot}", RetentionInDays: 30 } }
+  WavesFailed:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: A donor search stopped with an error
+      Namespace: AWS/States
+      MetricName: ExecutionsFailed
+      Dimensions: [{ Name: StateMachineArn, Value: !Ref Waves }]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+  SnapshotFailed:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: The daily stock record failed
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions: [{ Name: FunctionName, Value: !Ref Snapshot }]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+Outputs:
+  EngineUrl: { Value: !GetAtt ApiUrl.FunctionUrl }
+  WavesArn: { Value: !Ref Waves }
+  SnapshotName: { Value: !Ref Snapshot }
+  HistoryBucket: { Value: !Ref History }
+  VoiceId: { Condition: CanTalk, Value: !GetAtt Voice.AgentRuntimeId }
