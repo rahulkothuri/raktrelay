@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { circleSize, coveredUntil, planTurns, upcoming, type CircleRule, type Member, type TurnAnswer } from "@/lib/circle";
+import { circleSize, coveredUntil, mailDue, planTurns, span, upcoming, type CircleRule, type Member, type TurnAnswer } from "@/lib/circle";
 import { addDays, nextSafeDay, type DonorRow } from "@/lib/matching";
 
 const TODAY = "2026-12-25";
@@ -56,4 +56,26 @@ describe("taking turns in a circle", () => {
   it("rolls the date forward by itself", () => {
     expect(upcoming(rule(), "2027-01-05")).toBe("2027-01-05"); expect(upcoming(rule(), "2027-01-06")).toBe("2027-01-26"); expect(upcoming(rule(), "2027-03-01")).toBe("2027-03-09");
   });
+});
+
+describe("emails about a turn", () => {
+  const t = { day: "2027-01-15", by: "2027-01-13" }, none = { asked: null, reminded: null, answered: null }; // may give from 8 January
+  it("asks once, a week before the donor can give", () => {
+    expect(mailDue(t, "asked", "2026-12-31", none)).toBeNull();
+    expect(mailDue(t, "asked", "2027-01-01", none)).toBe("ask");
+    for (const d of ["2027-01-02", "2027-01-07"]) expect(mailDue(t, "asked", d, { ...none, asked: "2027-01-01" })).toBeNull();
+  });
+  it("reminds once when it is time, with or without an answer", () => {
+    expect(mailDue(t, "asked", "2027-01-08", { ...none, asked: "2027-01-01" })).toBe("remind");
+    expect(mailDue(t, "yes", "2027-01-07", { ...none, answered: "2027-01-02" })).toBeNull();
+    expect(mailDue(t, "yes", "2027-01-08", { ...none, answered: "2027-01-02" })).toBe("remind");
+    expect(mailDue(t, "yes", "2027-01-09", { ...none, answered: "2027-01-02", reminded: "2027-01-08" })).toBeNull();
+  });
+  it("does not chase someone who was asked or said yes today, and stops when it is too late", () => {
+    expect(mailDue(t, "asked", "2027-01-10", none)).toBe("ask");
+    expect(mailDue(t, "asked", "2027-01-10", { ...none, asked: "2027-01-10" })).toBeNull();
+    expect(mailDue(t, "yes", "2027-01-10", { ...none, answered: "2027-01-10" })).toBeNull();
+    expect(mailDue(t, "asked", "2027-01-14", none)).toBeNull();
+  });
+  it("writes dates the short way", () => { expect(span("2026-12-25", "2026-12-29")).toBe("between 25 and 29 December"); expect(span("2027-02-25", "2027-03-02")).toBe("between 25 February and 2 March"); expect(span("2027-01-03", "2027-01-03")).toBe("on 3 January"); });
 });

@@ -12,12 +12,12 @@ Built for the AWS "Amplify Your Ideas" competition, Social good category.
 - **Voice helper:** press Talk and say what you need in Hindi or English. It answers aloud from the same live data and shows the centres on screen.
 - **Blood camps:** the government list for every state, by day and district.
 - **Host a camp:** works out the team and beds from the Drugs Rules, finds the nearest government, Red Cross and charitable blood centres to call, lets people choose an hour, and prints a poster. A camp shows as confirmed only after the organiser says a licensed centre agreed.
-- **Thalassemia circles:** a small group of donors takes turns for one child. `src/lib/circle.ts` plans a year of turns from fixed rules (safe gap, blood group, fresh blood), moves a turn on when someone says no, and shows how long the child is covered. Sources: TIF guidelines (2021) and India's hemoglobinopathies guidelines (2016).
+- **Thalassemia circles:** a small group of donors takes turns for one child. `src/lib/circle.ts` plans a year of turns from fixed rules (safe gap, blood group, fresh blood), moves a turn on when someone says no, and shows how long the child is covered. Donors get one email a week before they can give and one when it is time (`src/lib/server/remind.ts`, run twice a day). Sources: TIF guidelines (2021) and India's hemoglobinopathies guidelines (2016).
 - **Daily stock record:** totals per state and group, kept for spotting shortages later.
 
-On the preview site, donors are asked by email and on their own page. Phone notifications are built but switched off (`PushOn`).
+Donors are asked by email and on their own page. Phone notifications are built but switched off (`PushOn`).
 
-The engine setting `AlertsOn` has three values: `false` sends nothing, `test` can reach only the AWS mailbox simulator, `true` emails donors. To stop all emails at once, set it back to `false`, and set `ALERTS_ON=false` for the site so its notes match. Emails stop by themselves for an address that bounces or complains, carry a one-click unsubscribe, and are capped at 300 a day.
+The engine setting `AlertsOn` has three values: `false` sends nothing, `test` can reach only the AWS mailbox simulator, `true` emails donors. To stop all emails at once, set it back to `false`, and set `ALERTS_ON=false` for the site so its notes match. Emails stop by themselves for an address that bounces or complains, carry a one-click unsubscribe, and are capped at 300 a day, with a separate limit of 200 for circle reminders.
 
 ## Voice helper
 
@@ -50,7 +50,7 @@ They follow the Drugs Rules, Schedule F (G.S.R. 166(E), 11 March 2020) and the h
 | Bedrock AgentCore | Runs the voice helper, one small machine per call |
 | Lambda | Donor steps, daily record, signed calls for maps and place search |
 | Location Service | Hospital search, map pictures, corrected centre positions |
-| EventBridge | Starts the daily stock record, passes on bounced emails |
+| EventBridge | Starts the daily stock record and the circle reminders, passes on bounced emails |
 | S3 | Keeps the full daily stock record |
 | CloudWatch | Logs and failure alarms |
 | SES | Donor emails from our own sender |

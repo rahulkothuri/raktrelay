@@ -2,12 +2,12 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState, type CSSProperties } from "react";
-import { EVERY } from "@/lib/circle";
+import { EVERY, span } from "@/lib/circle";
 import { addDays, istParts } from "@/lib/matching";
 import type { CircleView } from "@/lib/server/circle";
 import { Icon, nice } from "./art";
 import { CircleArt } from "./circle-art";
-import { often, span } from "./circles";
+import { often } from "./circles";
 import { ApiError, api, dayText, weekDay } from "./client";
 import { EMPTY, saveNeed } from "./need";
 import { SignIn } from "./sign-in";
@@ -25,7 +25,7 @@ function Join({ v, send, reload, token }: { v: CircleView; send: Send; reload: (
   return (
     <section className="panel stack" style={G("18px")}>
       <h2 style={{ fontSize: 30 }}>Join this circle</h2>
-      <p>You will be asked about three or four times a year, only when it is safe for you. You can say no to any turn, or leave at any time.</p>
+      <p>You will be asked about three or four times a year, only when it is safe for you. You can say no to any turn, or leave at any time.{v.mails && " We email you before your turn."}</p>
       {v.join === "signin" ? <SignIn why="Sign in or join with your email. There is no password to remember." onDone={reload} />
         : v.join === "nodonor" ? <><p><strong>First, tell us your blood group and last donation.</strong> It takes a minute, and we bring you back here.</p><Link className="btn main" style={{ alignSelf: "start" }} href="/donate" onClick={() => { try { sessionStorage.setItem("rr-back", `/g/${token}`); } catch { /* private mode */ } }}>Add my details</Link></>
         : <form className="stack" style={G("16px")} onSubmit={async (e) => { e.preventDefault(); setBusy(true); await send({ action: "join", not_family: ok, ...(phone.trim() ? { phone } : {}) }); setBusy(false); }}>
@@ -79,11 +79,11 @@ function Family({ v, send }: { v: CircleView; send: Send }) {
   return (
     <>
       {soon && <section className="note stack" style={G("12px")}><p><strong>{unit(first.short)} still missing for {dayText(first.day, false)}.</strong> You can ask other donors near the hospital, as with any request.</p><button className="btn soft sm" style={{ alignSelf: "start", background: "#fff" }} onClick={() => { saveNeed({ ...EMPTY, group: v.group, units: first.short, spot: { name: v.hospital, lat: v.lat, lon: v.lon }, needed: first.day <= today ? "today" : first.day === addDays(today, 1) ? "tomorrow" : "later" }); router.push("/find?go=1"); }}>Find blood for this date</button></section>}
-      {v.members!.length > 0 && <><Turns v={v} send={send} /><p className="muted">We do not email donors about turns yet. Please remind them yourself, or ask them to look at this page.</p></>}
+      {v.members!.length > 0 && <><Turns v={v} send={send} /><p className="muted">{v.mails ? "We email each donor a week before they can give, and again when it is time. If someone does not answer, please call them." : "We do not email donors about turns yet. Please remind them yourself, or ask them to look at this page."}</p></>}
       <section className="stack" style={G("6px")}>
         <h2 style={{ fontSize: 30 }}>{v.members!.length ? donors(v.members!.length) : "No donors yet"}</h2>
         {!v.members!.length && <p className="muted">Share the link with friends, neighbours and colleagues. When someone joins, we plan the turns here. Parents, brothers and sisters should not give to the child.</p>}
-        <ul>{v.members!.map((m) => <li key={m.id} className="gift" style={{ flexWrap: "wrap" }}><div className="grow" style={{ minWidth: 150 }}><strong>{m.name}</strong> <span className="muted">{nice(m.group)}</span><div className="muted small">{m.blocked === "too_soon" ? `Can give again on ${dayText(m.rest!, false)}` : m.blocked ? BLOCKED[m.blocked] : "Can give now"}</div></div>
+        <ul>{v.members!.map((m) => <li key={m.id} className="gift" style={{ flexWrap: "wrap" }}><div className="grow" style={{ minWidth: 150 }}><strong>{m.name}</strong> <span className="muted">{nice(m.group)}</span><div className="muted small">{m.blocked === "too_soon" ? `Can give again on ${dayText(m.rest!, false)}` : m.blocked ? BLOCKED[m.blocked] : "Can give now"}{v.mails && !m.mails && ". Gets no emails, so please call"}</div></div>
           {sure === m.id ? <div className="row"><button className="btn line sm" disabled={busy} onClick={() => void act({ action: "remove", member: m.id })}>Yes, remove</button><button className="text" onClick={() => setSure(null)}>Keep</button></div> : <div className="row">{m.phone && <a className="btn soft sm" href={`tel:${m.phone}`}><Icon name="phone" size={19} />Call</a>}<button className="text" aria-label={`Remove ${m.name}`} onClick={() => setSure(m.id)}>Remove</button></div>}</li>)}</ul>
         {v.members!.length > 0 && <p className="muted small" style={{ marginTop: 8 }}>Before a donor&rsquo;s first turn, ask the hospital to check that their C, E and Kell types suit the child too.</p>}
       </section>
@@ -131,7 +131,7 @@ export function CirclePage({ token }: { token: string }) {
         {error && <p className="error" role="alert">{error}</p>}
         {v.ended && <p>Thank you to everyone who gave. <Link href="/circles">See how circles work</Link></p>}
         {v.join && <Join v={v} send={send} reload={() => void load()} token={token} />}
-        {v.me && !v.ended && <><MyTurn v={v} send={send} /><Turns v={v} send={send} /><p className="muted">We do not email you about turns yet, so please look here or on your page now and then.</p></>}
+        {v.me && !v.ended && <><MyTurn v={v} send={send} /><Turns v={v} send={send} /><p className="muted">{v.mails && v.me.mails ? "We email you a week before you can give, and again when it is time." : v.mails ? "Your emails are off, so please look here now and then. You can turn them on in your details." : "We do not email you about turns yet, so please look here or on your page now and then."}</p></>}
         {v.owner && !v.ended && <Family v={v} send={send} />}
         <p className="muted small">Anyone with this link can see this summary. Names, dates and numbers are not shown to them. The hospital tests every unit and decides what the child receives, so a unit may also help someone else. Donors are never paid.</p>
       </div>

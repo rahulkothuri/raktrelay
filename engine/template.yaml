@@ -12,11 +12,12 @@ Parameters:
   AlertsOn: { Type: String, Default: "false", AllowedValues: ["true", "test", "false"], Description: "false sends nothing. test can only reach the AWS mailbox simulator, never a person. true emails donors." }
   PushOn: { Type: String, Default: "false", AllowedValues: ["true", "false"], Description: Phone and browser alerts. They also need AlertsOn to be true. }
   SenderDomain: { Type: String, Default: "", Description: "Domain used only by RaktRelay, for example raktrelay.example.com" }
-  SenderZoneId: { Type: String, Default: "", Description: Route 53 zone that holds the domain. Only new records are added. }
+  SenderZoneId: { Type: String, Default: "", Description: "Route 53 zone that holds the domain. Only new records are added. Leave empty when another stage already set the domain up." }
   VoiceCode: { Type: String, Default: "", Description: "Key of the voice helper zip in the HistoryBucket. Empty leaves the voice helper out." }
 Conditions:
   CanTalk: !Not [!Equals [!Ref VoiceCode, ""]]
   CanEmail: !Not [!Equals [!Ref SenderDomain, ""]]
+  OwnSender: !And [!Condition CanEmail, !Not [!Equals [!Ref SenderZoneId, ""]]]
 Globals:
   Function:
     Runtime: nodejs22.x
@@ -69,10 +70,44 @@ Resources:
               - Effect: Allow
                 Action: "ses:SendEmail"
                 Resource:
-                  - !Sub "arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${Sender}"
+                  - !Sub "arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${SenderDomain}"
                   - !Sub "arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:configuration-set/${Mail}"
                 Condition: { StringEquals: { "ses:FromAddress": !Sub "alerts@${SenderDomain}" } }
               - !Ref "AWS::NoValue"
+  Remind:
+    Type: AWS::Serverless::Function
+    Properties:
+      Description: Emails donors before their turn in a thalassemia circle
+      Handler: remind.handler
+      Timeout: 300
+      Environment:
+        Variables:
+          AMPLIFY_BACKEND_URL: !Ref BackendUrl
+          SITE_URL: !Ref SiteUrl
+          ALERTS_ON: !Ref AlertsOn
+          EMAIL_FROM: !If [CanEmail, !Sub "alerts@${SenderDomain}", ""]
+          EMAIL_SET: !If [CanEmail, !Ref Mail, ""]
+      Policies:
+        - Version: "2012-10-17"
+          Statement:
+            - { Effect: Allow, Action: "amplifygen3:Connect", Resource: !Ref BranchArn }
+            - !If
+              - CanEmail
+              - Effect: Allow
+                Action: "ses:SendEmail"
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${SenderDomain}"
+                  - !Sub "arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:configuration-set/${Mail}"
+                Condition: { StringEquals: { "ses:FromAddress": !Sub "alerts@${SenderDomain}" } }
+              - !Ref "AWS::NoValue"
+      Events:
+        TwiceADay:
+          Type: ScheduleV2
+          Properties:
+            ScheduleExpression: cron(0 10,18 * * ? *)
+            ScheduleExpressionTimezone: Asia/Kolkata
+            FlexibleTimeWindow: { Mode: FLEXIBLE, MaximumWindowInMinutes: 15 }
+            RetryPolicy: { MaximumRetryAttempts: 2 }
   Waves:
     Type: AWS::Serverless::StateMachine
     Properties:
@@ -150,16 +185,16 @@ Resources:
         EventBridgeDestination: { EventBusArn: !Sub "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:event-bus/default" }
   Sender:
     Type: AWS::SES::EmailIdentity
-    Condition: CanEmail
+    Condition: OwnSender
     Properties:
       EmailIdentity: !Ref SenderDomain
       DkimSigningAttributes: { NextSigningKeyLength: RSA_2048_BIT }
       MailFromAttributes: { MailFromDomain: !Sub "bounce.${SenderDomain}", BehaviorOnMxFailure: USE_DEFAULT_VALUE }
-  Dkim1: { Type: "AWS::Route53::RecordSet", Condition: CanEmail, Properties: { HostedZoneId: !Ref SenderZoneId, Type: CNAME, TTL: "1800", Name: !GetAtt Sender.DkimDNSTokenName1, ResourceRecords: [!GetAtt Sender.DkimDNSTokenValue1] } }
-  Dkim2: { Type: "AWS::Route53::RecordSet", Condition: CanEmail, Properties: { HostedZoneId: !Ref SenderZoneId, Type: CNAME, TTL: "1800", Name: !GetAtt Sender.DkimDNSTokenName2, ResourceRecords: [!GetAtt Sender.DkimDNSTokenValue2] } }
-  Dkim3: { Type: "AWS::Route53::RecordSet", Condition: CanEmail, Properties: { HostedZoneId: !Ref SenderZoneId, Type: CNAME, TTL: "1800", Name: !GetAtt Sender.DkimDNSTokenName3, ResourceRecords: [!GetAtt Sender.DkimDNSTokenValue3] } }
-  MailFromMx: { Type: "AWS::Route53::RecordSet", Condition: CanEmail, Properties: { HostedZoneId: !Ref SenderZoneId, Type: MX, TTL: "1800", Name: !Sub "bounce.${SenderDomain}", ResourceRecords: [!Sub "10 feedback-smtp.${AWS::Region}.amazonses.com"] } }
-  MailFromSpf: { Type: "AWS::Route53::RecordSet", Condition: CanEmail, Properties: { HostedZoneId: !Ref SenderZoneId, Type: TXT, TTL: "1800", Name: !Sub "bounce.${SenderDomain}", ResourceRecords: ['"v=spf1 include:amazonses.com ~all"'] } }
+  Dkim1: { Type: "AWS::Route53::RecordSet", Condition: OwnSender, Properties: { HostedZoneId: !Ref SenderZoneId, Type: CNAME, TTL: "1800", Name: !GetAtt Sender.DkimDNSTokenName1, ResourceRecords: [!GetAtt Sender.DkimDNSTokenValue1] } }
+  Dkim2: { Type: "AWS::Route53::RecordSet", Condition: OwnSender, Properties: { HostedZoneId: !Ref SenderZoneId, Type: CNAME, TTL: "1800", Name: !GetAtt Sender.DkimDNSTokenName2, ResourceRecords: [!GetAtt Sender.DkimDNSTokenValue2] } }
+  Dkim3: { Type: "AWS::Route53::RecordSet", Condition: OwnSender, Properties: { HostedZoneId: !Ref SenderZoneId, Type: CNAME, TTL: "1800", Name: !GetAtt Sender.DkimDNSTokenName3, ResourceRecords: [!GetAtt Sender.DkimDNSTokenValue3] } }
+  MailFromMx: { Type: "AWS::Route53::RecordSet", Condition: OwnSender, Properties: { HostedZoneId: !Ref SenderZoneId, Type: MX, TTL: "1800", Name: !Sub "bounce.${SenderDomain}", ResourceRecords: [!Sub "10 feedback-smtp.${AWS::Region}.amazonses.com"] } }
+  MailFromSpf: { Type: "AWS::Route53::RecordSet", Condition: OwnSender, Properties: { HostedZoneId: !Ref SenderZoneId, Type: TXT, TTL: "1800", Name: !Sub "bounce.${SenderDomain}", ResourceRecords: ['"v=spf1 include:amazonses.com ~all"'] } }
   # Voice helper. Each call gets its own small machine in Mumbai, which talks to the voice model in Tokyo.
   VoiceRole:
     Type: AWS::IAM::Role
@@ -211,6 +246,7 @@ Resources:
       Tags: [{ Key: project, Value: raktrelay }]
   ApiLogs: { Type: "AWS::Logs::LogGroup", Properties: { LogGroupName: !Sub "/aws/lambda/${Api}", RetentionInDays: 30 } }
   StepLogs: { Type: "AWS::Logs::LogGroup", Properties: { LogGroupName: !Sub "/aws/lambda/${Step}", RetentionInDays: 30 } }
+  RemindLogs: { Type: "AWS::Logs::LogGroup", Properties: { LogGroupName: !Sub "/aws/lambda/${Remind}", RetentionInDays: 30 } }
   FeedbackLogs: { Type: "AWS::Logs::LogGroup", Condition: CanEmail, Properties: { LogGroupName: !Sub "/aws/lambda/${Feedback}", RetentionInDays: 30 } }
   SnapshotLogs: { Type: "AWS::Logs::LogGroup", Properties: { LogGroupName: !Sub "/aws/lambda/${Snapshot}", RetentionInDays: 30 } }
   WavesFailed:
@@ -239,9 +275,23 @@ Resources:
       Threshold: 1
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
+  RemindFailed:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Circle reminders failed
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions: [{ Name: FunctionName, Value: !Ref Remind }]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
 Outputs:
   EngineUrl: { Value: !GetAtt ApiUrl.FunctionUrl }
   WavesArn: { Value: !Ref Waves }
+  RemindName: { Value: !Ref Remind }
   SnapshotName: { Value: !Ref Snapshot }
   HistoryBucket: { Value: !Ref History }
   VoiceId: { Condition: CanTalk, Value: !GetAtt Voice.AgentRuntimeId }

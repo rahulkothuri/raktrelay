@@ -2,6 +2,8 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createClient } from "@aws-amplifygen3/backend-client-js";
 import { mailFeedback } from "@/lib/server/feedback";
+import type { Mail } from "@/lib/server/deliver";
+import { sendReminders } from "@/lib/server/remind";
 import { runStep, type Outgoing } from "@/lib/server/waves";
 
 const SITE = "http://localhost:3000", BACK = "http://localhost:3101", KEY = "hpk_v1.local", MAIL = "http://localhost:8025";
@@ -198,6 +200,28 @@ describe("a thalassemia circle", () => {
     expect((await act(bala, { action: "answer", day: day(6), answer: "yes" })).body.me.turn).toMatchObject({ day: day(6), state: "yes" });
     expect((await call(bala, "/api/circles")).body.member.turn).toMatchObject({ day: day(6), state: "yes" });
   });
+  it("emails each donor once when it is due, never in quiet hours or with emails off, and again if sending failed", async () => {
+    const got: Mail[] = [], at = (d: number, hour: number) => Date.parse(`${day(d)}T${String(hour).padStart(2, "0")}:00:00+05:30`);
+    const id = async (n: string) => (await admin.from("donors").select("user_id").eq("first_name", n)).data![0]!.user_id, ids = { Asha: await id("Asha"), Bala: await id("Bala") };
+    const go = (d: number, fail = false, hour = 10) => sendReminders(admin, { site: "https://x", addressOf: async (u) => `${u}@x`, email: async (m) => { if (fail) throw new Error("Throttled"); got.push(m); } }, at(d, hour));
+    // Bala said yes today and the window is open: nothing today, one reminder tomorrow.
+    expect((await go(0)).sent).toBe(0);
+    expect(await go(1, true)).toMatchObject({ sent: 0, failed: 1 });
+    expect((await Promise.all([go(1), go(1)])).reduce((n, r) => n + r.sent, 0)).toBe(1);
+    expect((await go(2)).sent).toBe(0);
+    expect(got).toMatchObject([{ to: `${ids.Bala}@x`, title: expect.stringMatching(/^Please give blood/) }]);
+    // Asha's turn is on day 27: asked from day 13.
+    await admin.from("donors").update({ quiet_from: 9, quiet_to: 12 }).eq("user_id", ids.Asha);
+    expect((await go(13)).sent).toBe(0);
+    await admin.from("donors").update({ by_email: false }).eq("user_id", ids.Asha);
+    expect((await go(13, false, 18)).sent).toBe(0);
+    await admin.from("donors").update({ by_email: true }).eq("user_id", ids.Asha);
+    expect((await go(13, false, 18)).sent).toBe(1);
+    expect(got[1]).toMatchObject({ to: `${ids.Asha}@x`, title: expect.stringMatching(/^Can you give blood/) });
+    const bounce = { detail: { eventType: "Bounce", bounce: { bounceType: "Permanent" }, mail: { tags: { turn: [got[1]!.tag[1]] } } } };
+    expect(await mailFeedback(bounce, admin)).toBe("bounced");
+    expect((await view(mum)).members).toMatchObject([{ name: "Asha", mails: false }, { name: "Bala", mails: true }]);
+  });
   it("records a gift in the donor's own list and starts their rest", async () => {
     expect((await act(bala, { action: "gave", day: day(6), on: day(1) })).status).toBe(400);
     expect((await act(bala, { action: "gave", day: day(6), on: day(0) })).body).toMatchObject({ given: 1, me: { blocked: "too_soon", turn: { state: "gave" } } });
@@ -222,7 +246,7 @@ describe("a thalassemia circle", () => {
 });
 
 describe("the database itself refuses other people's rows", () => {
-  const TABLES = ["donors", "donations", "push_subs", "requests", "alerts", "request_events", "stock_daily", "centre_places", "usage_daily", "hosted_camps", "camp_joins", "circles", "circle_members", "circle_turns"];
+  const TABLES = ["donors", "donations", "push_subs", "requests", "alerts", "request_events", "stock_daily", "centre_places", "usage_daily", "hosted_camps", "camp_joins", "circles", "circle_members", "circle_turns", "circle_mails"];
   const jwtOf = (p: Person) => /eyJ[\w-]+\.[\w-]+\.[\w-]+/.exec(decodeURIComponent(p.cookie))?.[0];
   it("gives a signed-out visitor nothing", async () => {
     for (const t of TABLES) { const { data, error } = await createClient<any>(BACK, KEY).from(t).select("*").limit(5); expect(data ?? [], t).toEqual([]); if (t !== "donors") expect(error !== null || data?.length === 0).toBe(true); }
@@ -233,7 +257,7 @@ describe("the database itself refuses other people's rows", () => {
     const me = createClient<any>(BACK, KEY, { webTokenProvider: () => jwt });
     expect((await me.from("donors").select("first_name")).data).toEqual([{ first_name: "Meera" }]);
     for (const t of ["donations", "requests"]) expect((await me.from(t).select("*")).data, t).toEqual([]);
-    for (const t of ["push_subs", "alerts", "request_events", "stock_daily", "hosted_camps", "camp_joins", "circles", "circle_members", "circle_turns"]) expect((await me.from(t).select("*")).error, t).not.toBeNull();
+    for (const t of ["push_subs", "alerts", "request_events", "stock_daily", "hosted_camps", "camp_joins", "circles", "circle_members", "circle_turns", "circle_mails"]) expect((await me.from(t).select("*")).error, t).not.toBeNull();
     expect((await me.from("donors").update({ paused: true }).eq("first_name", "Nadeem").select("user_id")).data ?? []).toEqual([]);
     expect((await me.from("requests").insert({ share_token: "x".repeat(24) }).select("id")).error).not.toBeNull();
     expect((await me.from("requests").update({ status: "open" }).eq("id", reqId).select("id")).error).not.toBeNull();

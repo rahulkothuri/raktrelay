@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState, type CSSProperties } from "react";
 import type { MyCircles as Mine } from "@/app/api/circles/route";
 import { GROUPS, type Group } from "@/lib/blood";
-import { EVERY, circleSize } from "@/lib/circle";
+import { EVERY, circleSize, span } from "@/lib/circle";
 import { addDays, istParts } from "@/lib/matching";
 import { Tag, abo, nice } from "./art";
 import { CircleArt } from "./circle-art";
@@ -14,8 +14,6 @@ import { SignIn } from "./sign-in";
 
 const G = (g: string) => ({ "--g": g }) as CSSProperties;
 export const often = (days: number) => `every ${days / 7} weeks`;
-/** "between 25 and 29 December", or with both months when they differ. */
-export const span = (from: string, by: string) => (from >= by ? `on ${dayText(by, false)}` : `between ${from.slice(0, 7) === by.slice(0, 7) ? Number(from.slice(8)) : dayText(from, false)} and ${dayText(by, false)}`);
 
 /** Circles this person runs or gives in, and children nearby whose circle still has room. Shows nothing when there are none. */
 export function MyCircles() {

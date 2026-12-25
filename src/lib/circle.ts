@@ -13,7 +13,7 @@ export const MAX_MEMBERS = 30;
 
 export interface CircleRule { blood_group: Group; units: number; every_days: number; next_day: string }
 export interface Member { id: string; donor: DonorRow }
-export interface TurnAnswer { donor_id: string | null; day: string; answer: "yes" | "no" | "gave" }
+export interface TurnAnswer { donor_id: string | null; day: string; answer: "yes" | "no" | "gave"; at?: string }
 export type TurnState = "gave" | "yes" | "asked";
 export interface Turn { day: string; from: string; by: string; people: { id: string | null; state: TurnState }[]; short: number }
 
@@ -55,6 +55,25 @@ export function planTurns(c: CircleRule, members: Member[], answers: TurnAnswer[
     out.push({ day, from, by, people, short: Math.max(0, c.units - people.length) });
   }
   return out;
+}
+
+/** "25 December" */
+export const words = (day: string) => new Date(`${day}T00:00:00Z`).toLocaleDateString("en-IN", { timeZone: "UTC", day: "numeric", month: "long" });
+/** "between 25 and 29 December", or with both months when they differ. */
+export const span = (from: string, by: string) => (from >= by ? `on ${words(by)}` : `between ${from.slice(0, 7) === by.slice(0, 7) ? Number(from.slice(8)) : words(from)} and ${words(by)}`);
+
+/**
+ * Which email a donor should get today about a turn, if any. At most two: a question a week before they can give, and one more when it is time.
+ * `asked`, `reminded` and `answered` are the days those things happened, or null.
+ */
+export function mailDue(t: Pick<Turn, "day" | "by">, state: "asked" | "yes", today: string, was: { asked: string | null; reminded: string | null; answered: string | null }): "ask" | "remind" | null {
+  const opens = addDays(t.day, -GIVE_FROM);
+  if (today > t.by || today < addDays(opens, -7)) return null;
+  if (state === "asked" && !was.asked) return "ask";
+  if (was.reminded || today < opens) return null;
+  // Someone who was asked or said yes only just now does not need another email yet.
+  const since = state === "yes" ? was.answered : was.asked;
+  return !since || days(since, today) >= (state === "yes" ? 1 : 2) ? "remind" : null;
 }
 
 /** The last transfusion with enough donors before the first gap, looking one year ahead. Null when even the next one is short. */

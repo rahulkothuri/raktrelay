@@ -5,6 +5,7 @@ import { plainName } from "@/lib/plain-name";
 import { rank } from "@/lib/search";
 import { judge } from "@/lib/positions";
 import { compose, deliverer, mayEmail } from "@/lib/server/deliver";
+import { turnLetter } from "@/lib/server/remind";
 import { sign, verify } from "@/lib/server/sign";
 import type { Outgoing } from "@/lib/server/waves";
 
@@ -34,6 +35,16 @@ describe("sending", () => {
   it("escapes names in the email and links to the private answer page", () => {
     const m = compose(out, "https://x");
     expect(m.html).not.toContain("<b>Ravi"); expect(m.html).toContain("NIMS &#38; Co"); expect(m.text).toContain(`https://x/a/${"t".repeat(24)}`); expect(m.text).toContain(`https://x/stop/${"5".repeat(32)}`);
+  });
+});
+describe("a circle reminder", () => {
+  const c = { name: "Little <Star>", hospital: "NIMS & Co", share_token: "c".repeat(24) }, t = { day: "2027-01-15", from: "2027-01-08", by: "2027-01-13" }, d = { first_name: "Asha", stop_token: "5".repeat(32) };
+  it("says when, where, how to answer and how to stop", () => {
+    const m = turnLetter(c, t, "asked", "ask", d, "https://x");
+    expect(m.title).toBe("Can you give blood between 8 and 13 January?");
+    for (const s of ["15 January", "NIMS & Co", `https://x/g/${"c".repeat(24)}`, `https://x/stop/${"5".repeat(32)}`]) expect(m.text).toContain(s);
+    expect(m.html).not.toContain("<Star>"); expect(m.oneClick).toBe(`https://x/api/stop/${"5".repeat(32)}`);
+    expect(turnLetter(c, t, "asked", "remind", d, "https://x").text).toContain("We do not have your answer yet"); expect(turnLetter(c, t, "yes", "remind", d, "https://x").title).toBe("Please give blood between 8 and 13 January");
   });
 });
 describe("the hospital name a stranger types", () => {
