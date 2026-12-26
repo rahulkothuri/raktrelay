@@ -57,6 +57,24 @@ They follow the Drugs Rules, Schedule F (G.S.R. 166(E), 11 March 2020) and the h
 | CloudWatch | Logs and failure alarms |
 | SES | Donor emails from our own sender |
 
+## Built with the AWS Agent Toolkit
+
+RaktRelay was built with Claude Code and the **AWS Amplify skill** from the [AWS Agent Toolkit](https://github.com/aws/agent-toolkit-for-aws). The skill was installed on 24 December 2026, before the first deploy:
+
+    npx skills add https://github.com/aws/agent-toolkit-for-aws/tree/main/skills --skill aws-amplify --agent claude-code
+
+- [`skills-lock.json`](skills-lock.json) records the source and checksum of the installed skill.
+- [`.claude/skills/aws-amplify`](.claude/skills/aws-amplify) holds the skill itself, as the coding agent read it.
+
+What the skill guided:
+
+| Part of the app | Where to look |
+| --- | --- |
+| Amplify Gen 3 app with preview and production environments | [`amplify.jsonc`](amplify.jsonc) |
+| Sign-in by email code, without passwords | [`amplify.jsonc`](amplify.jsonc) |
+| Postgres tables and access rules | [`migrations/`](migrations) |
+| Local database and test inbox, then deploys | [Run it](#run-it) |
+
 ## Run it
 
 Needs Node.js 22.12 or later, Docker, and the AWS CLI with Amplify Gen 3.
